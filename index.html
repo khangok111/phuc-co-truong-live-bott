@@ -1,0 +1,136 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHÚC CƠ TRƯỞNG LIVE BOT</title>
+<style>
+body {
+  background:#101018;
+  color:white;
+  font-family:Arial;
+  text-align:center;
+  padding:20px;
+}
+.card {
+  background:#20202d;
+  padding:22px;
+  border-radius:18px;
+  margin:15px auto;
+  max-width:420px;
+}
+h2 {color:#ff4d91}
+button {
+  padding:13px 22px;
+  border:0;
+  border-radius:12px;
+  background:#ff3285;
+  color:white;
+  font-size:16px;
+  margin:7px;
+}
+input {
+  padding:13px;
+  border-radius:10px;
+  width:85%;
+  border:0;
+}
+#logs {
+  text-align:left;
+  max-height:250px;
+  overflow:auto;
+  font-size:14px;
+}
+</style>
+</head>
+<body>
+
+<h2>🎤 PHÚC CƠ TRƯỞNG</h2>
+<h3>🎁 TIKTOK LIVE BOT</h3>
+
+<div class="card">
+  <h3>Trạng thái</h3>
+  <p id="status">Chưa kết nối</p>
+  <button onclick="connectBot()">KẾT NỐI</button>
+  <button onclick="disconnectBot()">NGẮT KẾT NỐI</button>
+</div>
+
+<div class="card">
+  <h3>🔊 Google tiếng Việt</h3>
+  <button onclick="testVoice()">THỬ GIỌNG ĐỌC</button>
+  <button onclick="toggleVoice()" id="voiceBtn">TẮT ĐỌC</button>
+</div>
+
+<div class="card">
+  <h3>💬 Bình luận và quà tặng</h3>
+  <div id="logs">Đang chờ sự kiện LIVE...</div>
+</div>
+
+<script>
+let socket = null;
+let voiceOn = true;
+
+function speak(text) {
+  if (!voiceOn || !window.speechSynthesis) return;
+
+  speechSynthesis.cancel();
+
+  let msg = new SpeechSynthesisUtterance(text);
+  msg.lang = "vi-VN";
+  msg.rate = 1;
+  msg.pitch = 1;
+
+  speechSynthesis.speak(msg);
+}
+
+function testVoice() {
+  speak("Xin chào! Đây là Phúc Cơ Trưởng Live Bot.");
+}
+
+function toggleVoice() {
+  voiceOn = !voiceOn;
+  document.getElementById("voiceBtn").innerText =
+    voiceOn ? "TẮT ĐỌC" : "BẬT ĐỌC";
+
+  if (!voiceOn) speechSynthesis.cancel();
+}
+
+function log(text) {
+  let box = document.getElementById("logs");
+  let item = document.createElement("p");
+  item.textContent = text;
+  box.prepend(item);
+}
+
+function connectBot() {
+  if (socket && socket.readyState === WebSocket.OPEN) return;
+
+  let protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  socket = new WebSocket(protocol + "//" + location.host + "/ws");
+
+  socket.onopen = () => {
+    document.getElementById("status").innerText = "Đã kết nối!";
+  };
+
+  socket.onmessage = (event) => {
+    let data = JSON.parse(event.data);
+    log(data.say || "Có sự kiện mới");
+    if (data.say) speak(data.say);
+  };
+
+  socket.onclose = () => {
+    document.getElementById("status").innerText = "Đã ngắt kết nối";
+  };
+
+  socket.onerror = () => {
+    document.getElementById("status").innerText = "Lỗi kết nối";
+  };
+}
+
+function disconnectBot() {
+  if (socket) socket.close();
+}
+</script>
+</body>
+</html>
