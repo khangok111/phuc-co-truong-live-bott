@@ -1,6 +1,7 @@
 
 import asyncio
-import os
+import re
+import json
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from TikTokLive import TikTokLiveClient
@@ -13,105 +14,176 @@ from TikTokLive.events import (
 
 app = FastAPI(title="Phuc Co Truong Live Bot")
 
-# Thay bằng ID TikTok của tài khoản đang LIVE
-TIKTOK_USERNAME = "TEN_TIKTOK_CUA_BAN"
-
-clients = set()
-live_client = None
-
-
-async def send_event(data):
-    disconnected = set()
-
-    for ws in clients:
-        try:
-            await ws.send_json(data)
-        except Exception:
-            disconnected.add(ws)
-
-    clients.difference_update(disconnected)
+MAX_SESSIONS = 3
+active_sessions = set()
+session_lock = asyncio.Lock()
 
 
 @app.get("/")
 async def home():
     return {
         "bot": "PHUC CO TRUONG LIVE BOT",
-        "status": "running"
+        "status": "running",
+        "active_sessions": len(active_sessions),
+        "max_sessions": MAX_SESSIONS
     }
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
-    clients.add(ws)
+
+    client = None
+    task = None
+    reserved = False
+
+    async def send(data):
+        try:
+            await ws.send_json(data)
+        except Exception:
+            pass
+
+    async def stop_bot():
+        nonlocal client, task, reserved
+
+        if client:
+            try:
+                if client.connected:
+                    await client.disconnect()
+            except Exception:
+                pass
+
+        if task and not task.done():
+            task.cancel()
+
+        if task:
+            await asyncio.gather(task, return_exceptions=True)
+
+        client = None
+        task = None
+
+        if reserved:
+            async with session_lock:
+                active_sessions.discard(ws)
+            reserved = False
 
     try:
         while True:
-            await ws.receive_text()
+            raw = await ws.receive_text()
+
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                await send({"type": "error", "say": "Dữ liệu không hợp lệ"})
+                continue
+
+            action = data.get("action")
+
+            if action == "stop":
+                await stop_bot()
+                await send({
+                    "type": "status",
+                    "say": "Đã ngắt kết nối LIVE"
+                })
+                continue
+
+            if action != "start":
+                continue
+
+            if client:
+                await send({
+                    "type": "error",
+                    "say": "Bạn đang có phiên LIVE hoạt động"
+                })
+                continue
+
+            username = str(data.get("username", "")).strip().lstrip("@")
+
+            if not re.fullmatch(r"[A-Za-z0-9._]{2,24}", username):
+                await send({
+                    "type": "error",
+                    "say": "ID TikTok không hợp lệ"
+                })
+                continue
+
+            async with session_lock:
+                if len(active_sessions) >= MAX_SESSIONS:
+                    await send({
+                        "type": "error",
+                        "say": "Máy chủ đã đủ số phiên LIVE"
+                    })
+                    continue
+
+                active_sessions.add(ws)
+                reserved = True
+
+            try:
+                client = TikTokLiveClient(unique_id=username)
+
+                @client.on(CommentEvent)
+                async def on_comment(event):
+                    name = event.user.nickname
+                    comment = event.comment
+
+                    await send({
+                        "type": "comment",
+                        "name": name,
+                        "text": comment,
+                        "say": f"{name} bình luận: {comment}"
+                    })
+
+                @client.on(GiftEvent)
+                async def on_gift(event):
+                    if event.streaking:
+                        return
+
+                    name = event.user.nickname
+                    gift = event.gift.name
+                    count = event.repeat_count
+
+                    message = f"Cảm ơn {name} đã tặng {gift}"
+
+                    if count > 1:
+                        message += f", số lượng {count}"
+
+                    await send({
+                        "type": "gift",
+                        "name": name,
+                        "gift": gift,
+                        "say": message
+                    })
+
+                @client.on(FollowEvent)
+                async def on_follow(event):
+                    await send({
+                        "type": "follow",
+                        "say": f"Cảm ơn {event.user.nickname} đã theo dõi!"
+                    })
+
+                @client.on(ShareEvent)
+                async def on_share(event):
+                    await send({
+                        "type": "share",
+                        "say": f"Cảm ơn {event.user.nickname} đã chia sẻ LIVE!"
+                    })
+
+                task = asyncio.create_task(client.start())
+
+                await send({
+                    "type": "status",
+                    "say": f"Đang kết nối TikTok @{username}"
+                })
+
+            except Exception as error:
+                await send({
+                    "type": "error",
+                    "say": f"Không thể khởi động bot: {str(error)[:150]}"
+                })
+                await stop_bot()
+
     except WebSocketDisconnect:
-        clients.discard(ws)
+        pass
 
+    finally:
+        await stop_bot()
 
-@app.on_event("startup")
-async def start_bot():
-    global live_client
-
-    username = TIKTOK_USERNAME.strip().lstrip("@")
-
-    if not username or username == "TEN_TIKTOK_CUA_BAN":
-        print("Hay cau hinh TikTok username!")
-        return
-
-    live_client = TikTokLiveClient(unique_id=username)
-
-    @live_client.on(CommentEvent)
-    async def on_comment(event):
-        await send_event({
-            "type": "comment",
-            "name": event.user.nickname,
-            "text": event.comment,
-            "say": f"{event.user.nickname} bình luận: {event.comment}"
-        })
-
-    @live_client.on(GiftEvent)
-    async def on_gift(event):
-        if event.streaking:
-            return
-
-        name = event.user.nickname
-        gift = event.gift.name
-        count = event.repeat_count
-
-        message = f"Cảm ơn {name} đã tặng {gift}"
-
-        if count > 1:
-            message += f", số lượng {count}"
-
-        await send_event({
-            "type": "gift",
-            "name": name,
-            "gift": gift,
-            "say": message
-        })
-
-    @live_client.on(FollowEvent)
-    async def on_follow(event):
-        await send_event({
-            "type": "follow",
-            "say": f"Cảm ơn {event.user.nickname} đã theo dõi!"
-        })
-
-    @live_client.on(ShareEvent)
-    async def on_share(event):
-        await send_event({
-            "type": "share",
-            "say": f"Cảm ơn {event.user.nickname} đã chia sẻ LIVE!"
-        })
-
-    asyncio.create_task(live_client.start())
-
-
-@app.on_event("shutdown")
-async def stop_bot():
-    if live_client and live_client.connected:
-        await live_client.disconnect()
